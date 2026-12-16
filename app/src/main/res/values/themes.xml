@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.PhiggyBank" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/cream</item>
+        <item name="android:colorAccent">@color/berry</item>
+        <item name="android:statusBarColor">@color/berry</item>
+    </style>
+</resources>
