@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.bitester.phiggybank"
-    compileSdk = 35
+    compileSdk = 36
 
     signingConfigs {
         create("release") {
@@ -21,8 +21,8 @@ android {
         // Play Console package: net.bytester.phiggybank (code namespace stays com.bitester.phiggybank)
         applicationId = "net.bytester.phiggybank"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
+        targetSdk = 36
+        versionCode = 3
         versionName = "1.0"
     }
 
