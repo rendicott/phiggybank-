@@ -8,8 +8,18 @@ android {
     namespace = "com.bitester.phiggybank"
     compileSdk = 35
 
+    signingConfigs {
+        create("release") {
+            storeFile = file("../release-key.keystore")
+            storePassword = "astronaut123"
+            keyAlias = "astronaut-key"
+            keyPassword = "astronaut123"
+        }
+    }
+
     defaultConfig {
-        applicationId = "com.bitester.phiggybank"
+        // Play Console package: net.bytester.phiggybank (code namespace stays com.bitester.phiggybank)
+        applicationId = "net.bytester.phiggybank"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -23,6 +33,21 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = signingConfigs.getByName("release")
+        }
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
     }
 
     buildFeatures {
