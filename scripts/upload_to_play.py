@@ -41,11 +41,13 @@ def main():
     ).execute()
     version = bundle["versionCode"]
     print(f"Uploaded as versionCode {version}")
-    svc.edits().trackreleases().create(
+    svc.edits().tracks().update(
         packageName=PACKAGE_NAME,
         editId=edit_id,
         track=track,
-        body={"releases": [{"versionCodes": [str(version)], "status": "completed"}]},
+        body={"track": track, "releases": [
+            {"name": os.environ.get("RELEASE_NAME", ""),
+             "versionCodes": [str(version)], "status": "completed"}]},
     ).execute()
     svc.edits().commit(packageName=PACKAGE_NAME, editId=edit_id).execute()
     print(f"Committed: versionCode {version} live on '{track}' track")
