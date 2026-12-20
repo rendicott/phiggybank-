@@ -172,8 +172,162 @@ resource "aws_route53_record" "bank" {
   name    = local.domain
   type    = "A"
   alias {
-    name                   = aws_apigatewayv2_domain_name.bank.domain_name_configuration[0].target_domain_name
-    zone_id                = aws_apigatewayv2_domain_name.bank.domain_name_configuration[0].hosted_zone_id
+    name                   = aws_cloudfront_distribution.web.domain_name
+    zone_id                = "Z2FDTNDATAQYW2" # CloudFront global hosted zone
     evaluate_target_health = false
   }
+}
+
+resource "aws_route53_record" "bank_aaaa" {
+  zone_id = data.aws_route53_zone.parent.zone_id
+  name    = local.domain
+  type    = "AAAA"
+  alias {
+    name                   = aws_cloudfront_distribution.web.domain_name
+    zone_id                = "Z2FDTNDATAQYW2"
+    evaluate_target_health = false
+  }
+}
+
+# ---------- static web (privacy policy) ----------
+
+provider "aws" {
+  alias               = "us_e1"
+  region              = "us-east-1"
+  profile             = var.aws_profile
+  allowed_account_ids = ["514723210267"]
+}
+
+resource "aws_acm_certificate" "web" {
+  provider          = aws.us_e1
+  domain_name       = local.domain
+  validation_method = "DNS"
+}
+
+resource "aws_route53_record" "web_cert_validation" {
+  for_each = {
+    for dvo in aws_acm_certificate.web.domain_validation_options : dvo.domain_name => {
+      name   = dvo.resource_record_name
+      record = dvo.resource_record_value
+      type   = dvo.resource_record_type
+    }
+  }
+  allow_overwrite = true
+  name            = each.value.name
+  records         = [each.value.record]
+  ttl             = 60
+  type            = each.value.type
+  zone_id         = data.aws_route53_zone.parent.zone_id
+}
+
+resource "aws_acm_certificate_validation" "web" {
+  provider                = aws.us_e1
+  certificate_arn         = aws_acm_certificate.web.arn
+  validation_record_fqdns = [for r in aws_route53_record.web_cert_validation : r.fqdn]
+}
+
+resource "aws_s3_bucket" "web" {
+  bucket = "phiggybank-web"
+}
+
+resource "aws_s3_bucket_public_access_block" "web" {
+  bucket                  = aws_s3_bucket.web.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_object" "privacy" {
+  for_each     = toset(["privacy", "privacy.html"])
+  bucket       = aws_s3_bucket.web.id
+  key          = each.value
+  source       = "${path.module}/web/privacy.html"
+  content_type = "text/html"
+  etag         = filemd5("${path.module}/web/privacy.html")
+}
+
+resource "aws_cloudfront_origin_access_control" "web" {
+  name                              = "phiggybank-web-oac"
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
+}
+
+data "aws_iam_policy_document" "web_oac" {
+  statement {
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.web.arn}/*"]
+    principals {
+      type        = "Service"
+      identifiers = ["cloudfront.amazonaws.com"]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "AWS:SourceArn"
+      # account-wide pattern breaks the distribution<->policy dependency cycle
+      values = ["arn:aws:cloudfront::514723210267:distribution/*"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "web" {
+  bucket = aws_s3_bucket.web.id
+  policy = data.aws_iam_policy_document.web_oac.json
+}
+
+resource "aws_cloudfront_distribution" "web" {
+  enabled     = true
+  price_class = "PriceClass_100"
+  aliases     = [local.domain]
+
+  origin {
+    domain_name              = aws_s3_bucket.web.bucket_regional_domain_name
+    origin_id                = "s3"
+    origin_access_control_id = aws_cloudfront_origin_access_control.web.id
+  }
+
+  origin {
+    domain_name = "${aws_apigatewayv2_api.api.id}.execute-api.us-east-2.amazonaws.com"
+    origin_id   = "api"
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
+  }
+
+  ordered_cache_behavior {
+    path_pattern           = "/privacy*"
+    target_origin_id       = "s3"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6" # CachingOptimized
+  }
+
+  default_cache_behavior {
+    target_origin_id         = "api"
+    viewer_protocol_policy   = "redirect-to-https"
+    allowed_methods          = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods           = ["GET", "HEAD"]
+    compress                 = true
+    cache_policy_id          = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # CachingDisabled
+    origin_request_policy_id = "216adef6-5c7f-47e4-b989-5492eafa07d3" # Managed-AllViewer
+  }
+
+  viewer_certificate {
+    acm_certificate_arn      = aws_acm_certificate_validation.web.certificate_arn
+    ssl_support_method       = "sni-only"
+    minimum_protocol_version = "TLSv1.2_2021"
+  }
+
+  restrictions {
+    geo_restriction { restriction_type = "none" }
+  }
+
+  depends_on = [aws_s3_bucket_policy.web]
 }

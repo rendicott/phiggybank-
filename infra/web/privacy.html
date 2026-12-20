@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phiggy Bank — Privacy Policy</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; margin: 0; background: #fafafa; color: #1c1b1f; line-height: 1.6; }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 24px 80px; background: #fff; box-shadow: 0 0 24px rgba(0,0,0,.06); }
+  h1 { font-size: 1.7em; margin-top: 0; }
+  h2 { font-size: 1.2em; margin-top: 2em; border-bottom: 1px solid #eee; padding-bottom: .3em; }
+  .meta { color: #666; font-size: .9em; }
+  table { border-collapse: collapse; width: 100%; font-size: .95em; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f5f5f5; }
+  footer { max-width: 760px; margin: 0 auto; padding: 16px 24px 48px; color: #666; font-size: .85em; }
+</style>
+</head>
+<body>
+<main>
+<h1>Phiggy Bank Privacy Policy</h1>
+<p class="meta">Effective date: December 19, 2026<br>
+Applies to: the Phiggy Bank Android application (<code>net.bytester.phiggybank</code>) and its backend service at <code>phiggybank.bytester.net</code>.</p>
+
+<p>Phiggy Bank is a savings-tracker that helps children learn about saving money by keeping a
+running balance that mirrors a real-world piggy bank. We designed the app to collect as little
+data as possible. This policy explains exactly what we collect, why, who it is shared with, and
+the choices you have.</p>
+
+<h2>1. Who we are</h2>
+<p>Phiggy Bank is an independent personal project developed and operated by Russell Rendicott
+(“we”, “us”). You can reach us at <a href="mailto:contact@bytester.net">contact@bytester.net</a>.</p>
+
+<h2>2. What information we collect</h2>
+<table>
+<tr><th>Category</th><th>Data</th><th>Purpose</th></tr>
+<tr><td>Account information</td><td>Username, salted password hash (PBKDF2-SHA256 — we never store or see your plain-text password), display name, and whether the account is a child or adult account</td><td>Creating and securing your account and enabling login</td></tr>
+<tr><td>Account links</td><td>The list of adult accounts a child account chooses to link to</td><td>Letting parents/guardians view balances and add funds</td></tr>
+<tr><td>Financial activity (virtual)</td><td>Deposits, withdrawals, and running balance recorded in the app. These are pretend amounts representing a physical piggy bank — we do not connect to, process, or store any real bank accounts, cards, or payment information.</td><td>Core app functionality and history display</td></tr>
+<tr><td>Contact information (optional)</td><td>Mobile phone number on adult accounts, only if entered</td><td>Optional SMS alerts when a linked child account records activity</td></tr>
+<tr><td>Session data</td><td>A hashed login token with an automatic 30-day expiry</td><td>Keeping you logged in securely</td></tr>
+</table>
+<p>We do <strong>not</strong> collect: email addresses, advertising identifiers, precise or coarse
+location, contacts, photos, microphone/camera data, browsing history, or any device identifiers.
+The app contains <strong>no third-party analytics, no crash-reporting SDKs, and no advertising</strong>.</p>
+
+<h2>3. Children's privacy</h2>
+<p>Phiggy Bank is intended for use by children with the consent and involvement of a parent or
+guardian. A child account cannot be created without linking to at least one adult account, and
+all activity is visible to the linked adult(s). We collect children's data solely to provide the
+app's savings-tracking function to the child and their linked family members. We never sell or
+share children's data for marketing, and we do not show advertising to anyone. A parent or
+guardian may request deletion of a child's account and all associated data at any time (see
+section 6).</p>
+
+<h2>4. How we store and protect data</h2>
+<p>All data is stored in Amazon Web Services (DynamoDB) in the us-east-2 region. Passwords are
+stored only as salted PBKDF2-SHA256 hashes. All communication between the app and our servers
+uses HTTPS/TLS. Access to production data is restricted to the application's own service role;
+there is no human-facing admin panel.</p>
+
+<h2>5. Service providers</h2>
+<p>We use the following limited service providers, each bound by their own terms and
+confidentiality obligations:</p>
+<ul>
+<li><strong>Amazon Web Services</strong> — hosting, database, and API delivery.</li>
+<li><strong>Amazon SNS (SMS delivery)</strong> — optional text alerts to adult accounts.</li>
+<li><strong>Google Play</strong> — app distribution and update delivery.</li>
+</ul>
+<p>We do not share your data with anyone else, and we never sell personal data.</p>
+
+<h2>6. Retention and deletion</h2>
+<p>We retain account and transaction data only as long as the account exists. Login sessions
+expire automatically after 30 days. To delete your account — or a linked child's account — and
+all associated data, email <a href="mailto:contact@bytester.net">contact@bytester.net</a> from
+the adult account holder (or with the adult's permission). We will confirm and complete deletion
+within 30 days. Deletion of an adult account does not automatically delete linked child accounts.</p>
+
+<h2>7. Data transfers</h2>
+<p>Data is stored and processed in the United States. If you use the app from another country,
+you understand your information will be transferred to and processed in the United States.</p>
+
+<h2>8. Changes to this policy</h2>
+<p>If we make material changes, we will update the effective date above and, where practical,
+notify users in the app. Continued use after changes take effect constitutes acceptance of the
+revised policy.</p>
+
+<h2>9. Contact</h2>
+<p>Questions, deletion requests, or concerns: <a href="mailto:contact@bytester.net">contact@bytester.net</a>.</p>
+</main>
+<footer>Phiggy Bank · <a href="/privacy">this page</a> · https://phiggybank.bytester.net</footer>
+</body>
+</html>
