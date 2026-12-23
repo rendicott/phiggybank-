@@ -239,12 +239,28 @@ resource "aws_s3_bucket_public_access_block" "web" {
 }
 
 resource "aws_s3_object" "privacy" {
-  for_each     = toset(["privacy", "privacy.html"])
+  for_each     = toset(["privacy", "privacy.html", "index", "index.html"])
   bucket       = aws_s3_bucket.web.id
   key          = each.value
-  source       = "${path.module}/web/privacy.html"
+  source       = "${path.module}/web/${startswith(each.value, "index") ? "index" : "privacy"}.html"
   content_type = "text/html"
-  etag         = filemd5("${path.module}/web/privacy.html")
+  etag         = filemd5("${path.module}/web/${startswith(each.value, "index") ? "index" : "privacy"}.html")
+}
+
+# rewrite "/" -> "/index.html" (S3 REST origin has no index document)
+resource "aws_cloudfront_function" "root_index" {
+  name    = "phiggybank-root-index"
+  runtime = "cloudfront-js-2.0"
+  publish = true
+  comment = "Serve index.html at the site root"
+  code    = <<-EOT
+function handler(event) {
+    if (event.request.uri === "/") {
+        event.request.uri = "/index.html";
+    }
+    return event.request;
+}
+EOT
 }
 
 resource "aws_cloudfront_origin_access_control" "web" {
@@ -297,6 +313,30 @@ resource "aws_cloudfront_distribution" "web" {
       origin_protocol_policy = "https-only"
       origin_ssl_protocols   = ["TLSv1.2"]
     }
+  }
+
+  ordered_cache_behavior {
+    path_pattern           = "/"
+    target_origin_id       = "s3"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6" # CachingOptimized
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.root_index.arn
+    }
+  }
+
+  ordered_cache_behavior {
+    path_pattern           = "/index*"
+    target_origin_id       = "s3"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6" # CachingOptimized
   }
 
   ordered_cache_behavior {

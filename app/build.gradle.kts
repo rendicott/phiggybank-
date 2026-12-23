@@ -22,7 +22,7 @@ android {
         applicationId = "net.bytester.phiggybank"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
+        versionCode = 4
         versionName = "1.0"
     }
 
@@ -56,6 +56,9 @@ android {
 }
 
 dependencies {
+    // Pin Compose core to 1.8.x for the public Modifier.autofill API (BOM default is 1.7.2)
+    implementation("androidx.compose.ui:ui:1.8.2")
+    implementation("androidx.compose.foundation:foundation:1.8.2")
     implementation("androidx.navigation:navigation-compose:2.8.3")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

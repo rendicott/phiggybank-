@@ -15,8 +15,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -154,13 +158,23 @@ private fun Auth(bank: Bank, register: Boolean, switch: () -> Unit) {
             OutlinedTextField(fullName, { fullName = it }, Modifier.fillMaxWidth(),
                 label = { Text("Full name") }, singleLine = true)
         } else Text(stringResource(R.string.tagline))
-        OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(),
+        OutlinedTextField(username, { username = it },
+            Modifier.fillMaxWidth().semantics {
+                contentType = if (register) ContentType.NewUsername else ContentType.Username
+            },
             label = { Text("Username") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             supportingText = { Text("3–32 letters, digits, dots, underscores or hyphens") })
-        OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(),
+        OutlinedTextField(password, { password = it },
+            Modifier.fillMaxWidth().semantics {
+                contentType = if (register) ContentType.NewPassword else ContentType.Password
+            },
             label = { Text("Password") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = if (register) ImeAction.Next else ImeAction.Done
+            ))
         if (register) {
             if (child) AdultPicker(adults) { adults = it }
             else OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(),
