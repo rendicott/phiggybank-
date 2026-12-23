@@ -9,6 +9,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import java.math.BigDecimal
 import java.text.NumberFormat
 import java.time.OffsetDateTime
@@ -46,8 +47,13 @@ fun Entries(entries: List<Entry>, empty: String) {
 @Composable
 fun Dashboard(bank: Bank, navigate: (String) -> Unit) {
     val home = bank.home
-    // Transfers temporarily clear home while the confirmed balance reloads.
-    val piggyBank = remember(bank) { PiggyBankState() }
+    var startedBefore by rememberSaveable { mutableStateOf(false) }
+    LifecycleStartEffect(bank) {
+        // Authentication and session restoration already fetch the initial dashboard.
+        if (startedBefore && bank.home?.balance != null) bank.refresh()
+        startedBefore = true
+        onStopOrDispose { }
+    }
     Page(home?.let { "Hi, ${it.name}" } ?: "Phiggy Bank") {
         Row {
             TextButton(onClick = bank::refresh, enabled = !bank.busy) { Text("Refresh") }
@@ -62,13 +68,16 @@ fun Dashboard(bank: Bank, navigate: (String) -> Unit) {
                 Badge { Text(home.unread.toString()) }
             }
         }
-        if (home.balance != null) ChildHome(home, home.balance, bank, piggyBank)
+        if (home.balance != null) ChildHome(home, home.balance, bank)
         else AdultHome(home.children, bank)
     }
 }
 
 @Composable
-private fun ChildHome(home: Home, balance: BigDecimal, bank: Bank, piggyBank: PiggyBankState) {
+private fun ChildHome(home: Home, balance: BigDecimal, bank: Bank) {
+    val piggyBank = remember(home.username) {
+        PiggyBankState().apply { lastBalance = bank.previousBalance(home) }
+    }
     var withdrawal by rememberSaveable { mutableStateOf<Boolean?>(null) }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary)) {
         Column(Modifier.fillMaxWidth().padding(20.dp)) {
@@ -77,6 +86,9 @@ private fun ChildHome(home: Home, balance: BigDecimal, bank: Bank, piggyBank: Pi
         }
     }
     PiggyBank(balance, piggyBank)
+    LaunchedEffect(home.username, home.transactions.firstOrNull()?.date, balance) {
+        bank.markShown(home)
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Button({ withdrawal = false }, Modifier.weight(1f), enabled = !bank.busy) { Text("Deposit") }
         OutlinedButton({ withdrawal = true }, Modifier.weight(1f), enabled = !bank.busy) { Text("Withdraw") }

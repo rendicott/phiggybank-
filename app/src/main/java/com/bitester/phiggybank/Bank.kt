@@ -24,6 +24,10 @@ private const val BASE_URL = "https://phiggybank.bytester.net"
 private val Context.session by preferencesDataStore("session")
 private val tokenKey = stringPreferencesKey("token")
 
+private fun seenDateKey(username: String) = stringPreferencesKey("seen_date_$username")
+private fun seenBalanceKey(username: String) = stringPreferencesKey("seen_balance_$username")
+private data class Seen(val date: String, val balance: BigDecimal)
+
 private class ApiError(val status: Int, message: String) : IOException(message)
 
 private class Api {
@@ -58,6 +62,7 @@ private class Api {
 data class Child(val username: String, val name: String, val balance: BigDecimal)
 data class Entry(val title: String, val date: String, val amount: BigDecimal? = null)
 data class Home(
+    val username: String,
     val name: String,
     val balance: BigDecimal?,
     val adults: List<String>,
@@ -75,6 +80,7 @@ private fun JSONObject.home(): Home {
     val children = optJSONArray("children")
     val transactions = optJSONArray("recentTransactions")
     return Home(
+        account.getString("username"),
         account.getString("fullName"),
         if (account.getString("accountType") == "child") money("balance") else null,
         adults.indices().map { adults!!.getString(it) },
@@ -96,6 +102,7 @@ private fun JSONObject.home(): Home {
 class Bank(application: Application) : AndroidViewModel(application) {
     private val store = application.session
     private val api = Api()
+    private var seen: Seen? = null
     val messages = Channel<String>(Channel.UNLIMITED)
     var signedIn by mutableStateOf<Boolean?>(null)
         private set
@@ -119,6 +126,7 @@ class Bank(application: Application) : AndroidViewModel(application) {
 
     private suspend fun clear() {
         api.token = null
+        seen = null
         home = null
         notifications = null
         signedIn = false
@@ -166,7 +174,39 @@ class Bank(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun reload() {
-        home = api.call("me").home()
+        val loaded = api.call("me").home()
+        if (loaded.balance != null && seen == null) {
+            val prefs = store.data.first()
+            val date = prefs[seenDateKey(loaded.username)]
+            val balance = prefs[seenBalanceKey(loaded.username)]?.toBigDecimalOrNull()
+            if (date != null && balance != null) seen = Seen(date, balance)
+        }
+        home = loaded
+    }
+
+    internal fun previousBalance(home: Home): BigDecimal? {
+        val newest = home.transactions.firstOrNull() ?: return null
+        // PiggyBank subtracts this from the current balance, giving the full net
+        // even when the missed transactions exceed the recent history window.
+        return seen?.takeIf { newest.date > it.date }?.balance
+    }
+
+    internal fun markShown(home: Home) {
+        val balance = home.balance ?: return
+        // An empty date records a first visit before the child's first transaction.
+        val current = Seen(home.transactions.firstOrNull()?.date.orEmpty(), balance)
+        if (current == seen || current.date < (seen?.date ?: "")) return
+        seen = current
+        viewModelScope.launch {
+            try {
+                store.edit {
+                    it[seenDateKey(home.username)] = current.date
+                    it[seenBalanceKey(home.username)] = balance.toPlainString()
+                }
+            } catch (e: IOException) {
+                messages.trySend("Could not save the last shown balance")
+            }
+        }
     }
 
     fun refresh() = runRequest { reload() }
