@@ -1,4 +1,7 @@
+# Gradle/Kotlin build output. The exception keeps the Play Store graphic
+# sources under store-assets/build/ tracked.
 build/
+!store-assets/build/
 .gradle/
 .kotlin/
 local.properties
