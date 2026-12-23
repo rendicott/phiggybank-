@@ -46,6 +46,8 @@ fun Entries(entries: List<Entry>, empty: String) {
 @Composable
 fun Dashboard(bank: Bank, navigate: (String) -> Unit) {
     val home = bank.home
+    // Transfers temporarily clear home while the confirmed balance reloads.
+    val piggyBank = remember(bank) { PiggyBankState() }
     Page(home?.let { "Hi, ${it.name}" } ?: "Phiggy Bank") {
         Row {
             TextButton(onClick = bank::refresh, enabled = !bank.busy) { Text("Refresh") }
@@ -60,13 +62,13 @@ fun Dashboard(bank: Bank, navigate: (String) -> Unit) {
                 Badge { Text(home.unread.toString()) }
             }
         }
-        if (home.balance != null) ChildHome(home, home.balance, bank)
+        if (home.balance != null) ChildHome(home, home.balance, bank, piggyBank)
         else AdultHome(home.children, bank)
     }
 }
 
 @Composable
-private fun ChildHome(home: Home, balance: BigDecimal, bank: Bank) {
+private fun ChildHome(home: Home, balance: BigDecimal, bank: Bank, piggyBank: PiggyBankState) {
     var withdrawal by rememberSaveable { mutableStateOf<Boolean?>(null) }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary)) {
         Column(Modifier.fillMaxWidth().padding(20.dp)) {
@@ -74,6 +76,7 @@ private fun ChildHome(home: Home, balance: BigDecimal, bank: Bank) {
             Text(balance.dollars(), style = MaterialTheme.typography.displayMedium)
         }
     }
+    PiggyBank(balance, piggyBank)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Button({ withdrawal = false }, Modifier.weight(1f), enabled = !bank.busy) { Text("Deposit") }
         OutlinedButton({ withdrawal = true }, Modifier.weight(1f), enabled = !bank.busy) { Text("Withdraw") }
