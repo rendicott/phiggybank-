@@ -35,6 +35,34 @@ resource "aws_dynamodb_table" "bank" {
   }
 }
 
+resource "aws_dynamodb_table" "matches" {
+  name         = "phiggy-matches"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "matchId"
+
+  dynamic "attribute" {
+    for_each = ["matchId", "adultUsername", "childUsername", "createdAtISO"]
+    content {
+      name = attribute.value
+      type = "S"
+    }
+  }
+
+  global_secondary_index {
+    name            = "by-adult"
+    hash_key        = "adultUsername"
+    range_key       = "createdAtISO"
+    projection_type = "ALL"
+  }
+
+  global_secondary_index {
+    name            = "by-child"
+    hash_key        = "childUsername"
+    range_key       = "createdAtISO"
+    projection_type = "ALL"
+  }
+}
+
 resource "aws_sns_topic" "alerts" {
   name = "phiggy-adult-alerts"
 }
@@ -70,6 +98,11 @@ resource "aws_iam_role_policy" "api" {
       Action   = [for action in actions : "dynamodb:${action}"]
       Resource = aws_dynamodb_table.bank[table].arn
       }], [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"]
+        Resource = [aws_dynamodb_table.matches.arn, "${aws_dynamodb_table.matches.arn}/index/*"]
+      },
       {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -109,6 +142,24 @@ resource "aws_lambda_function" "api" {
     variables = { TOPIC_ARN = aws_sns_topic.alerts.arn }
   }
   depends_on = [aws_iam_role_policy.api]
+}
+
+resource "aws_cloudwatch_event_rule" "count_reminders" {
+  name                = "phiggy-count-reminders"
+  schedule_expression = "cron(0 13 * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "count_reminders" {
+  rule  = aws_cloudwatch_event_rule.count_reminders.name
+  arn   = aws_lambda_function.api.arn
+  input = jsonencode({ source = "phiggy.schedule", task = "count-reminders" })
+}
+
+resource "aws_lambda_permission" "count_reminders" {
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.api.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.count_reminders.arn
 }
 
 resource "aws_apigatewayv2_api" "api" {

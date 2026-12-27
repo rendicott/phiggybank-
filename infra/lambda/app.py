@@ -8,7 +8,9 @@ import os
 import re
 import secrets
 import time
-from datetime import datetime, timezone
+from bisect import bisect_right
+from calendar import monthrange
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from uuid import uuid4
@@ -21,6 +23,7 @@ USERS = "phiggy-users"
 SESSIONS = "phiggy-sessions"
 TX = "phiggy-transactions"
 NOTES = "phiggy-notifications"
+MATCHES = "phiggy-matches"
 B64 = base64.b64encode
 serialize = TypeSerializer().serialize
 deserialize = TypeDeserializer().deserialize
@@ -58,12 +61,14 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def cents(value):
+def cents(value, allow_zero=False):
     if isinstance(value, str):
         require(re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", value), "Invalid amount.")
     require(type(value) in (int, Decimal, str), "Amount is required.")
     amount = Decimal(value)
-    require(amount.is_finite() and 0 < amount < 10**24 and amount.as_tuple().exponent >= -2,
+    require(amount.is_finite() and (0 <= amount if allow_zero else 0 < amount)
+            and amount < 10**24 and amount.as_tuple().exponent >= -2,
+            "Use a nonnegative amount with at most two decimal places." if allow_zero else
             "Use a positive amount with at most two decimal places.")
     return int(amount * 100)
 
@@ -89,11 +94,14 @@ def user(name):
     return get(USERS, username=name)
 
 
-def rows(table, name, limit=None):
+def rows(table, name, limit=None, role=None):
     key = "account" if table == TX else "recipient"
     args = dict(TableName=table, KeyConditionExpression="#pk = :pk",
                 ExpressionAttributeNames={"#pk": key}, ExpressionAttributeValues=encode({":pk": name}),
                 ScanIndexForward=False, ConsistentRead=True)
+    if role:
+        args.update(IndexName="by-" + role, ConsistentRead=False,
+                    ExpressionAttributeNames={"#pk": role + "Username"})
     while True:
         if limit is not None:
             args["Limit"] = limit
@@ -264,6 +272,270 @@ def transfer(actor, child, kind, amount):
     return {"transaction": transaction(tx), "balance": money(balance)}
 
 
+def remaining(fund):
+    return max(0, fund["capCents"] - fund["matchedCents"] - fund["pendingCents"])
+
+
+def matching_fund(fund, today):
+    result = {k: fund[k] for k in ("adultUsername", "childUsername", "startDate", "endDate",
+                                   "name", "preset", "countDates", "status",
+                                   "acceptedAt", "lastCountAt") if k in fund}
+    result.update(id=fund["matchId"], createdAt=fund["createdAtISO"], expired=today > fund["endDate"],
+                  matchPct=int(fund["matchPct"]),
+                  remaining=money(remaining(fund)), counts=[])
+    for key in ("cap", "matched", "pending", "baseline", "lastCount"):
+        if key + "Cents" in fund:
+            result[key] = money(fund[key + "Cents"])
+    for count in fund["counts"]:
+        item = {k: count[k] for k in ("id", "status", "recordedBy", "recordedAt",
+                                      "countDate", "receivedAt", "receivedBy",
+                                      "declinedAt", "declinedBy") if k in count}
+        for key in ("counted", "previous", "increase", "match"):
+            value = count[key + "Cents"]
+            item[key] = ("-" if value < 0 else "") + money(abs(value))
+        result["counts"].append(item)
+    return result
+
+
+def match_note(recipient, stamp, kind, message):
+    return insert(NOTES, dict(id=uuid4().hex, recipient=recipient, createdAtISO=stamp,
+                              type=kind, message=message, read=False), "recipient")
+
+
+def match_update(row, **changes):
+    names = {"#" + key: key for key in changes}
+    values = {":" + key: value for key, value in changes.items()}
+    values.update({":rev": row["rev"], ":next": row["rev"] + 1})
+    assignments = [f"#{key} = :{key}" for key in changes]
+    row.update(changes)
+    return {"Update": dict(TableName=MATCHES, Key=encode({"matchId": row["matchId"]}),
+                           UpdateExpression="SET rev = :next, " + ", ".join(assignments),
+                           ConditionExpression="rev = :rev", ExpressionAttributeNames=names,
+                           ExpressionAttributeValues=encode(values))}
+
+
+def match_date(value):
+    require(isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value),
+            "Use YYYY-MM-DD dates.")
+    return date.fromisoformat(value).isoformat()
+
+
+FUND_NAMES = {"christmas": "Christmas Fund", "birthday": "Birthday Fund",
+              "monthly": "Monthly Fund", "custom": "Matching Fund"}
+
+
+def count_dates(body, start, end):
+    preset = body["preset"]
+    if preset == "custom":
+        dates = body.get("countDates")
+        require(isinstance(dates, list) and len(dates) <= 24, "Provide 1–24 count dates.")
+        dates = sorted(match_date(d) for d in dates)
+        require(len(set(dates)) == len(dates) and all(start <= d <= end for d in dates),
+                "Count dates must be unique and within the term.")
+    else:
+        if preset == "monthly":
+            day = body.get("countDay")
+            require(type(day) is int and 1 <= day <= 31, "Count day must be an integer from 1 to 31.")
+            months = range(1, 13)
+        elif preset == "birthday":
+            birthday = body.get("birthday")
+            require(isinstance(birthday, str) and re.fullmatch(r"[0-9]{2}-[0-9]{2}", birthday),
+                    "Use MM-DD for the birthday.")
+            birthday_date = date.fromisoformat("2000-" + birthday)
+            months, day = (birthday_date.month,), birthday_date.day
+        else:
+            months, day = (12,), 25
+        dates = []
+        for year in range(int(start[:4]), int(end[:4]) + 1):
+            for month in months:
+                if day <= monthrange(year, month)[1]:
+                    candidate = date(year, month, day).isoformat()
+                    if start <= candidate <= end:
+                        dates.append(candidate)
+    require(dates, "The term contains no count dates for this preset.")
+    return dates
+
+
+def invite(actor, body):
+    adult = actor["username"]
+    if actor["accountType"] != "adult":
+        raise Error(403, "forbidden", "Adult account required.")
+    child = username(body.get("childUsername"))
+    if adult not in user(child).get("linkedAdults", []):
+        raise Error(403, "forbidden", "Linked adult access required.")
+    preset = body.get("preset")
+    require(isinstance(preset, str) and preset in FUND_NAMES, "Select a matching fund preset.")
+    name = body.get("name", FUND_NAMES[preset])
+    require(isinstance(name, str) and 1 <= len(name.strip()) <= 60, "Use a fund name of 1–60 characters.")
+    name = name.strip()
+    pct = body.get("matchPct")
+    require(type(pct) is int and 1 <= pct <= 100, "Match percentage must be an integer from 1 to 100.")
+    cap = cents(body.get("cap"))
+    require(cap <= 1000000, "The cap cannot exceed $10,000.00.")
+    start, end = match_date(body.get("startDate")), match_date(body.get("endDate"))
+    stamp = now()
+    today = stamp[:10]
+    require(end >= start and end >= today, "End date cannot precede the start date or today.")
+    fund = dict(matchId=uuid4().hex, adultUsername=adult, childUsername=child, createdAtISO=stamp,
+                name=name, preset=preset, countDates=count_dates(body, start, end),
+                matchPct=pct, capCents=cap, matchedCents=0, pendingCents=0,
+                startDate=start, endDate=end, status="invited", counts=[], rev=0)
+
+    # GSIs are eventually consistent. Keep a pointer outside both indexes so concurrent
+    # invitations must claim the same key. Closed or expired funds cannot reopen.
+    pair = f"pair:{adult}:{child}"
+    pointer = get(MATCHES, matchId=pair)
+    previous_id = pointer.get("fundId")
+    if pointer:
+        previous = get(MATCHES, matchId=previous_id)
+        if previous["status"] in ("invited", "active") and previous["endDate"] >= today:
+            raise Error(409, "match_exists", "A matching fund already exists for this child.")
+        claim = match_update(pointer, fundId=fund["matchId"])
+    else:
+        claim = insert(MATCHES, dict(matchId=pair, fundId=fund["matchId"], rev=0), "matchId")
+    message = (f"{adult} invited you to {name}. They’ll match {pct}% of savings increases "
+               f"up to ${money(cap)} total from {start} through {end}. First count: {fund['countDates'][0]}.")
+    try:
+        commit([claim, insert(MATCHES, fund, "matchId"),
+                match_note(child, stamp, "match_invite", message)])
+    except Error as exc:
+        if get(MATCHES, matchId=pair).get("fundId") != previous_id:
+            raise Error(409, "match_exists", "A matching fund already exists for this child.") from exc
+        raise
+    return {"match": matching_fund(fund, today)}
+
+
+def change_match(actor, match_id, operation, count_id, body):
+    fund = get(MATCHES, matchId=match_id)
+    if "adultUsername" not in fund:
+        raise Error(404, "not_found", "Matching fund not found.")
+    adult, child = fund["adultUsername"], fund["childUsername"]
+    name = actor["username"]
+    if (name not in (adult, child) or (operation in ("respond", "receive") and name != child)
+            or (operation == "decline" and name != adult)):
+        raise Error(403, "forbidden", "You cannot perform this matching fund action.")
+    stamp = now()
+    today = stamp[:10]
+    counts = fund["counts"]
+    notes = []
+    title = fund["name"]
+    sms = None
+    if operation == "respond":
+        if fund["status"] != "invited":
+            raise Error(409, "match_state", "This invitation is no longer open.")
+        accept = body.get("accept")
+        require(type(accept) is bool, "Specify whether to accept.")
+        if accept:
+            if today > fund["endDate"]:
+                raise Error(409, "match_expired", "This matching fund has expired.")
+            baseline = cents(body.get("baseline"), allow_zero=True)
+            action = match_update(fund, status="active", acceptedAt=stamp, baselineCents=baseline,
+                                  lastCountCents=baseline, lastCountAt=stamp)
+        else:
+            action = match_update(fund, status="declined")
+        response = "accepted" if accept else "declined"
+        notes.append(match_note(adult, stamp, "match_" + response, f"{child} {response} {title}."))
+    elif operation == "count":
+        if fund["status"] != "active":
+            raise Error(409, "match_state", "This matching fund is not active.")
+        dates = fund["countDates"]
+        index = bisect_right(dates, today)
+        if not index:
+            raise Error(409, "not_count_day", f"The first count date is {dates[0]}.")
+        due = dates[index - 1]
+        if any(c["countDate"] == due for c in counts):
+            following = (f"Next count date: {dates[index]}." if index < len(dates)
+                         else "There are no more count dates.")
+            raise Error(409, "already_counted", f"The count for {due} is already recorded. {following}")
+        counted = cents(body.get("counted"), allow_zero=True)
+        previous = int(fund["lastCountCents"])
+        increase = counted - previous
+        amount = min(max(0, increase) * int(fund["matchPct"]) // 100, remaining(fund))
+        counts.append(dict(id=uuid4().hex, countDate=due, countedCents=counted, previousCents=previous,
+                           increaseCents=increase, matchCents=amount, recordedAt=stamp,
+                           recordedBy=name, status="expected" if amount else "no_match"))
+        action = match_update(fund, counts=counts, lastCountCents=counted, lastCountAt=stamp,
+                              pendingCents=fund["pendingCents"] + amount)
+        if amount:
+            summary = f"{title} count: ${money(counted)}, up ${money(increase)}."
+            message = (f"{summary} Expect ${money(amount)} from {adult}. Once you have the money, "
+                       "deposit it into your piggy bank and mark the match as received.")
+            sms = f"Phiggy Bank: {summary} Please pay {child} ${money(amount)}."
+            notes.append(match_note(child, stamp, "match_expected", message))
+            notes.append(match_note(adult, stamp, "match_expected", sms))
+    elif operation in ("receive", "decline"):
+        count = next((c for c in counts if c["id"] == count_id), None)
+        if not count:
+            raise Error(404, "not_found", "Count not found.")
+        if count["status"] != "expected":
+            raise Error(409, "match_state", "This count has no outstanding match.")
+        amount = count["matchCents"]
+        matched = fund["matchedCents"]
+        if operation == "receive":
+            count.update(status="received", receivedBy=name, receivedAt=stamp)
+            matched += amount
+            notes.append(match_note(adult, stamp, "match_received",
+                                    f"{child} received your ${money(amount)} match for {title}."))
+        else:
+            count.update(status="declined", declinedBy=name, declinedAt=stamp)
+            notes.append(match_note(child, stamp, "match_count_declined",
+                                    f"{adult} declined the ${money(amount)} match for {title}."))
+        action = match_update(fund, counts=counts, pendingCents=fund["pendingCents"] - amount,
+                              matchedCents=matched)
+    else:
+        if fund["status"] not in ("invited", "active"):
+            raise Error(409, "match_state", "This matching fund cannot be cancelled.")
+        for count in counts:
+            if count["status"] == "expected":
+                count.update(status="declined", declinedBy=name, declinedAt=stamp)
+        action = match_update(fund, counts=counts, pendingCents=0, status="cancelled")
+        notes.append(match_note(child if name == adult else adult, stamp, "match_cancelled",
+                                f"{name} cancelled {title}."))
+
+    commit([action, *notes])
+    if sms:
+        send_sms(publish, [adult], sms)
+    return {"match": matching_fund(fund, today)}
+
+
+def remind_fund(fund, today):
+    if (fund.get("status") != "active" or today not in fund.get("countDates", [])
+            or fund.get("lastReminderDate") == today
+            or any(c["countDate"] == today for c in fund["counts"])):
+        return False
+    adult, child = fund["adultUsername"], fund["childUsername"]
+    stamp = now()
+    message = f"Phiggy Bank: Count {child}'s savings today for {fund['name']}."
+    commit([match_update(fund, lastReminderDate=today),
+            match_note(child, stamp, "count_reminder", f"Count your savings today for {fund['name']}."),
+            match_note(adult, stamp, "count_reminder", message)])
+    send_sms(publish, [adult], message)
+    return True
+
+
+def count_reminders():
+    today = now()[:10]
+    sent = 0
+    args = dict(TableName=MATCHES, ConsistentRead=True,
+                FilterExpression="#status = :active AND contains(countDates, :today)",
+                ExpressionAttributeNames={"#status": "status"},
+                ExpressionAttributeValues=encode({":active": "active", ":today": today}))
+    while True:
+        page = client("dynamodb").scan(**args)
+        for item in page["Items"]:
+            fund = decode(item)
+            try:
+                sent += remind_fund(fund, today)
+            except Error as exc:
+                if exc.body["error"] != "conflict":
+                    raise
+                # A count, cancellation or competing reminder may have won the revision.
+                sent += remind_fund(get(MATCHES, matchId=fund["matchId"]), today)
+        if not page.get("LastEvaluatedKey"):
+            return {"date": today, "reminded": sent}
+        args["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
 def children(adult, activity):
     result = []
     for name in adult["linkedChildren"]:
@@ -330,6 +602,16 @@ def route(event):
                     ExpressionAttributeValues=encode({":yes": True}))
         return 200, {}
 
+    if endpoint == "POST matches":
+        return 201, invite(actor, body)
+    if endpoint == "GET matches":
+        today = now()[:10]
+        return 200, {"matches": [matching_fund(f, today)
+                                 for f in rows(MATCHES, name, role=actor["accountType"])]}
+    match = re.fullmatch(r"POST matches/([^/]+)/(?:(respond|count|cancel)|counts/([^/]+)/(receive|decline))", endpoint)
+    if match:
+        return 200, change_match(actor, match[1], match[2] or match[4], match[3], body)
+
     deposit = re.fullmatch(r"POST children/([^/]+)/deposit", endpoint)
     if deposit or endpoint == "GET children":
         if adult:
@@ -357,6 +639,10 @@ def route(event):
 
 
 def handler(event, context):
+    if event.get("source") == "phiggy.schedule":
+        if event.get("task") == "count-reminders":
+            return count_reminders()
+        return {"error": "unknown_task"}
     try:
         status, body = route(event)
     except Error as exc:

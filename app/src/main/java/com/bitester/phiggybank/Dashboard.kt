@@ -18,9 +18,9 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
-private fun BigDecimal.dollars() = NumberFormat.getCurrencyInstance(Locale.US).format(this)
+internal fun BigDecimal.dollars() = NumberFormat.getCurrencyInstance(Locale.US).format(this)
 
-private fun localDate(value: String) = runCatching {
+internal fun localDate(value: String) = runCatching {
     OffsetDateTime.parse(value).atZoneSameInstant(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT))
 }.getOrDefault(value)
@@ -93,6 +93,7 @@ private fun ChildHome(home: Home, balance: BigDecimal, bank: Bank) {
         Button({ withdrawal = false }, Modifier.weight(1f), enabled = !bank.busy) { Text("Deposit") }
         OutlinedButton({ withdrawal = true }, Modifier.weight(1f), enabled = !bank.busy) { Text("Withdraw") }
     }
+    ChildMatchingFunds(bank)
     Text("Recent transactions", style = MaterialTheme.typography.titleLarge)
     Entries(home.transactions, "Your first deposit will appear here.")
     withdrawal?.let { withdraw ->
@@ -122,6 +123,7 @@ private fun AdultHome(children: List<Child>, bank: Bank) {
             }
         }
     }
+    AdultMatchingFunds(children, bank)
     children.find { it.username == selected }?.let { child ->
         AmountPrompt(child.balance, false, child, { selected = null }) {
             selected = null
@@ -132,10 +134,10 @@ private fun AdultHome(children: List<Child>, bank: Bank) {
 
 private val amountPattern = Regex("""(?:[0-9]+(?:[.][0-9]{0,2})?|[.][0-9]{1,2})""")
 
-internal fun parseAmount(input: String): BigDecimal? = input.replace(',', '.')
+internal fun parseAmount(input: String, allowZero: Boolean = false): BigDecimal? = input.replace(',', '.')
     .takeIf { it.matches(amountPattern) }
     ?.toBigDecimalOrNull()
-    ?.takeIf { it.signum() > 0 }
+    ?.takeIf { it.signum() > 0 || (allowZero && it.signum() == 0) }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

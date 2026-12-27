@@ -71,8 +71,72 @@ data class Home(
     val unread: Int
 )
 
+data class Match(
+    val id: String,
+    val name: String,
+    val preset: String,
+    val adultUsername: String,
+    val childUsername: String,
+    val matchPct: Int,
+    val cap: BigDecimal,
+    val matched: BigDecimal,
+    val pending: BigDecimal,
+    val remaining: BigDecimal,
+    val countDates: List<String>,
+    val startDate: String,
+    val endDate: String,
+    val status: String,
+    val expired: Boolean,
+    val createdAt: String,
+    val acceptedAt: String?,
+    val baseline: BigDecimal?,
+    val lastCount: BigDecimal?,
+    val lastCountAt: String?,
+    val counts: List<MatchCount>
+)
+
+data class MatchCount(
+    val id: String,
+    val countDate: String,
+    val counted: BigDecimal,
+    val previous: BigDecimal,
+    val increase: BigDecimal,
+    val match: BigDecimal,
+    val status: String,
+    val recordedBy: String,
+    val recordedAt: String,
+    val receivedAt: String?,
+    val receivedBy: String?,
+    val declinedAt: String?,
+    val declinedBy: String?
+)
+
 private fun JSONArray?.indices() = 0 until (this?.length() ?: 0)
 private fun JSONObject.money(key: String) = getString(key).toBigDecimal()
+
+private fun JSONObject.optionalString(key: String) = if (isNull(key)) null else getString(key)
+
+private fun JSONObject.matchCount() = MatchCount(
+    getString("id"), getString("countDate"), money("counted"), money("previous"), money("increase"), money("match"),
+    getString("status"), getString("recordedBy"), getString("recordedAt"),
+    optionalString("receivedAt"), optionalString("receivedBy"),
+    optionalString("declinedAt"), optionalString("declinedBy")
+)
+
+private fun JSONObject.match(): Match {
+    val dates = getJSONArray("countDates")
+    val counts = getJSONArray("counts")
+    return Match(
+        getString("id"), getString("name"), getString("preset"),
+        getString("adultUsername"), getString("childUsername"), getInt("matchPct"),
+        money("cap"), money("matched"), money("pending"), money("remaining"),
+        dates.indices().map { dates.getString(it) }, getString("startDate"), getString("endDate"),
+        getString("status"), getBoolean("expired"), getString("createdAt"),
+        optionalString("acceptedAt"), optionalString("baseline")?.toBigDecimal(),
+        optionalString("lastCount")?.toBigDecimal(), optionalString("lastCountAt"),
+        counts.indices().map { counts.getJSONObject(it).matchCount() }
+    )
+}
 
 private fun JSONObject.home(): Home {
     val account = getJSONObject("account")
@@ -108,6 +172,11 @@ class Bank(application: Application) : AndroidViewModel(application) {
         private set
     var home by mutableStateOf<Home?>(null)
         private set
+    var matches by mutableStateOf<List<Match>>(emptyList())
+        private set
+    // A receipt can fail after the deposit has already been credited.
+    var depositedCountIds by mutableStateOf(emptySet<String>())
+        private set
     var notifications by mutableStateOf<List<Entry>?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -127,6 +196,8 @@ class Bank(application: Application) : AndroidViewModel(application) {
     private suspend fun clear() {
         api.token = null
         seen = null
+        matches = emptyList()
+        depositedCountIds = emptySet()
         home = null
         notifications = null
         signedIn = false
@@ -182,6 +253,8 @@ class Bank(application: Application) : AndroidViewModel(application) {
             if (date != null && balance != null) seen = Seen(date, balance)
         }
         home = loaded
+        val funds = api.call("matches").getJSONArray("matches")
+        matches = funds.indices().map { funds.getJSONObject(it).match() }
     }
 
     internal fun previousBalance(home: Home): BigDecimal? {
@@ -229,6 +302,67 @@ class Bank(application: Application) : AndroidViewModel(application) {
         home = null
         reload()
     }
+
+    private fun updateMatch(path: String, data: JSONObject, message: String) = runRequest {
+        api.call(path, data)
+        messages.trySend(message)
+        reload()
+    }
+
+    fun createMatch(
+        childUsername: String, preset: String, name: String, matchPct: Int, cap: BigDecimal,
+        startDate: String, endDate: String, countDay: Int? = null, birthday: String? = null,
+        countDates: List<String>? = null
+    ) {
+        val data = JSONObject().put("childUsername", childUsername).put("preset", preset)
+            .put("name", name).put("matchPct", matchPct).put("cap", cap.toPlainString())
+            .put("startDate", startDate).put("endDate", endDate)
+        if (countDay != null) data.put("countDay", countDay)
+        if (birthday != null) data.put("birthday", birthday)
+        if (countDates != null) data.put("countDates", JSONArray(countDates))
+        updateMatch("matches", data, "Invitation sent to @$childUsername")
+    }
+
+    fun respondMatch(id: String, accept: Boolean, baseline: BigDecimal? = null) {
+        val data = JSONObject().put("accept", accept)
+        if (accept) data.put("baseline", requireNotNull(baseline).toPlainString())
+        updateMatch("matches/$id/respond", data,
+            if (accept) "Invitation accepted" else "Invitation declined")
+    }
+
+    fun recordCount(id: String, counted: BigDecimal) = updateMatch(
+        "matches/$id/count", JSONObject().put("counted", counted.toPlainString()), "Count recorded")
+
+    private fun receivePath(id: String, countId: String) = "matches/$id/counts/$countId/receive"
+
+    fun receiveMatch(id: String, countId: String) = updateMatch(
+        receivePath(id, countId), JSONObject(), "Match marked received")
+
+    fun declineCount(id: String, countId: String) = updateMatch(
+        "matches/$id/counts/$countId/decline", JSONObject(), "Match declined")
+
+    fun depositAndReceiveMatch(match: Match, count: MatchCount) = runRequest {
+        if (count.id in depositedCountIds) return@runRequest
+        api.call("transactions", JSONObject().put("type", "deposit").put("amount", count.match.toPlainString()))
+        depositedCountIds = depositedCountIds + count.id
+        home = null
+        try {
+            api.call(receivePath(match.id, count.id), JSONObject())
+            messages.trySend("Match deposited and marked received")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            messages.trySend("Deposit recorded. If still expected, use Mark received. ${e.message.orEmpty()}")
+            if (e is ApiError && e.status == 401) {
+                clear()
+                return@runRequest
+            }
+        }
+        reload()
+    }
+
+    fun cancelMatch(id: String) = updateMatch(
+        "matches/$id/cancel", JSONObject(), "Matching fund cancelled")
 
     fun readNotifications() = runRequest {
         notifications = null
